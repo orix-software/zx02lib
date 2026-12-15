@@ -172,12 +172,25 @@ jobs:
           bash test/make_data.sh
           # Oricutron (built in setup-sdk) with the ROMs and the config of docker-unit-test
           sudo apt-get update
-          sudo apt-get install -y xvfb libgtk-3-0 libsdl1.2debian wget
+          sudo apt-get install -y xvfb libgtk-3-0 libsdl1.2debian wget imagemagick
           git clone --depth 1 https://github.com/orix-software/docker-unit-test.git ../docker-unit-test
           (cd ../docker-unit-test && bash install.sh ${GITHUB_WORKSPACE})
+          # install.sh replaces SUBMIT with the official one (2023). With the kernel 2024.1, a program
+          # started by it can not open a file again after it had 2 files open (XCLOSE bug, fixed in
+          # the kernel sources in 2025-11) : use the SUBMIT of docker-unit-test
+          cp ../docker-unit-test/SDCARD/BIN/SUBMIT ${GITHUB_WORKSPACE}/oricutron/sdcard/BIN/SUBMIT
           # Runs the tests from /etc/autoboot, waits for them (120 s max), stops Oricutron
           # and checks the files and the return codes : the step fails if a test fails
+          export SCREENSHOT=${GITHUB_WORKSPACE}/oricutron_screen.png
           SDL_AUDIODRIVER=dummy xvfb-run -a bash test/run_oricutron.sh ${GITHUB_WORKSPACE}/oricutron
+
+      - name: Upload the screen of Oricutron if the tests failed
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: oricutron_screen
+          path: oricutron_screen.png
+          if-no-files-found: ignore
 
       - name: List build directory content
         run: ls -lR build

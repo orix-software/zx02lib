@@ -74,6 +74,7 @@ check)
         [ "$status" = "OK" ] || FAILED=1
         echo "$name : $status"
     done
+    if [ $FAILED = 1 ]; then echo "Content of $DIR :"; ls -l "$DIR"; fi
     if [ -f autoboot.saved ]; then cp autoboot.saved "$AUTOBOOT" && rm autoboot.saved; else rm -f "$AUTOBOOT"; fi
     rm -f "$BIN/DZX02T"
     rm -rf "$DIR"

@@ -62,6 +62,9 @@ The output file is replaced if it exists. On error, it may be incomplete.
 - Max offset 256 (see above).
 - Opens 2 files at the same time : the caller must not have another file open
   (the kernel allows 2 files per process).
+- Kernel 2024.1 : only one call per program. `XCLOSE` does not free the second file, so the next
+  calls return `ZX02_ERR_CREATE`. Fixed in the kernel sources in November 2025 (after the 2025-07
+  alpha) : no limit with this fix.
 - Uses 512 bytes of BSS (input buffer and output window), no zero page.
 
 ## How it works
