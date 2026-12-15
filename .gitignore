@@ -1,0 +1,7 @@
+bpmtmp/
+build
+orixlibs
+zx02lib.lib
+test/dzx02test/build/
+test/data/
+test/autoboot.saved

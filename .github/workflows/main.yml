@@ -1,0 +1,267 @@
+name: build
+
+# Controls when the action will run.
+on:
+  # Triggers the workflow on push event only for all branches
+  push:
+    branches: [ main, master, develop ]
+  #pull_request:
+  #  branches: [ main, master ]
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+jobs:
+  # This workflow contains a single job called "build"
+  setup-sdk:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Cache sdk
+        id: cache-sdk
+        uses: actions/cache@v3
+        with:
+          path: |
+             cc65/**/*
+             orix-sdk/**/*
+             md2hlp/**/*
+             orix-software/**/*
+             bpm/**/*
+             oricutron/**/*
+          key: ${{ secrets.CACHE_ID }}-orix-sdk
+
+      - name: Checkout cc65
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        uses: actions/checkout@v3
+        with:
+          repository: cc65/cc65
+          path: cc65
+
+      - name: Checkout bpm
+        #if: steps.cache-sdk.outputs.cache-hit != 'true'
+        uses: actions/checkout@v3
+        with:
+          repository: orix-software/bpm
+          path: bpm
+
+      - name: Checkout orix-sdk
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        uses: actions/checkout@v3
+        with:
+          repository: assinie/orix-sdk
+          path: orix-sdk
+
+      - name: Checkout md2hlp
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        uses: actions/checkout@v3
+        with:
+          repository: assinie/md2hlp
+          path: md2hlp
+
+      - name: Compilation CC65
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: make -C cc65 >/dev/null
+
+      - name: Prepare environment for orix-sdk
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          git clone --no-checkout --depth 1 --single-branch --branch master https://github.com/orix-software/shell orix-software/shell
+          cd orix-software/shell
+          git config --local core.sparseCheckout true
+          echo "src/include" >> .git/info/sparse-checkout
+          git checkout
+          cd ../..
+          git clone --no-checkout --depth 1 --single-branch --branch master https://github.com/orix-software/kernel orix-software/kernel
+          cd orix-software/kernel
+          git config --local core.sparseCheckout true
+          echo "src/include" >> .git/info/sparse-checkout
+          git checkout
+
+      - name: Prepare environment for oricutron
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0 libgtk-3-dev libsdl1.2debian libsdl1.2-dev
+          git clone https://github.com/pete-gordon/oricutron.git
+          cd oricutron && make && pwd && cd .. && ls -l && echo ${GITHUB_WORKSPACE}
+          echo Timeout oricutron : ${secret}.TMOUT_ORICUTRON
+
+      - name: Compile orix-sdk
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        working-directory: orix-sdk
+        run: mkdir -p build/{lib,bin} && CC65_HOME=${GITHUB_WORKSPACE}/cc65 make lib
+
+      - name: Display tools
+        run: |
+          PATH=$PATH:${GITHUB_WORKSPACE}/cc65/bin
+          cc65 -V
+          ls -lR orix-sdk
+          ls -l cc65/bin
+
+  build:
+    # The type of runner that the job will run on
+    needs: setup-sdk
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.job_vars.outputs.VERSION }}
+      repo_name: ${{ steps.job_vars.outputs.REPO_NAME }}
+      bpm_found: ${{ steps.bpm_upload.outputs.BPM_FOUND }}
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Set job variables
+        id: job_vars
+        run: |
+          echo "VERSION=$(cat VERSION)" >> $GITHUB_OUTPUT
+          echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_OUTPUT
+
+      - name: Install sdk
+        uses: actions/cache@v3
+        with:
+          path: |
+             cc65/**/*
+             orix-sdk/**/*
+             md2hlp/**/*
+             orix-software/**/*
+             bpm/**/*
+             oricutron/**/*
+          key: ${{ secrets.CACHE_ID }}-orix-sdk
+
+      - name: Prepare environment for project
+        run: |
+          mkdir ~/bin
+          cd bpm && pip install -r requirements.txt && cd ..
+          # Doc generation (bpm build runs "mike deploy" when mike_management = True)
+          # pymdown-extensions >= 12.1 breaks mkdocs-markmap (extend_super_fences "reset" argument)
+          pip install mike mkdocs-material mkdocs-material-extensions mkdocs-git-revision-date-plugin mkdocs-markmap mkdocs-video "pymdown-extensions<12.1"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          # cp bpm/src/bpm ~/bin
+          # chmod 755 ~/bin/bpm && export PATH=$PATH:~/bin
+          ls -l && ls -l .. && ls -l ~/bin/ && mv cc65 ../ && mv orix-software ../ && mv orix-sdk ../ && mv md2hlp ../ && mv bpm ../
+
+      - name: Compile project
+        run: |
+          if [ -f "bpm.tml" ]; then
+            ls -l ${GITHUB_WORKSPACE}
+            ls -l ${GITHUB_WORKSPACE}/oricutron
+            echo "Workspace : ${GITHUB_WORKSPACE}"
+            CC65_HOME=${GITHUB_WORKSPACE}/../cc65
+            echo "../bpm/src/bpm" >> $GITHUB_PATH
+            echo ${GITHUB_WORKSPACE}/../cc65/bin >> $GITHUB_PATH
+            export PATH=$PATH:../bpm/src/:${GITHUB_WORKSPACE}/../cc65/bin
+            chmod 755 ../bpm/src/bpm
+            echo "/home/runner/work/file/cc65/bin" >> $GITHUB_PATH
+            echo "Bpm version :"
+            bpm --force-update --replace-for-new-project
+            echo Using bpm ...
+            bpm --force-update build
+            bpm build
+          else
+            CC65_HOME=${GITHUB_WORKSPACE}/../cc65 make
+          fi
+
+      - name: Unit-test with oricutron
+        run: |
+          # Test binary : test/dzx02test/build/dzx02t, linked with zx02lib.lib
+          export CC65_HOME=${GITHUB_WORKSPACE}/../cc65
+          export PATH=$PATH:${CC65_HOME}/bin
+          bash test/dzx02test/build.sh
+          # Test files : test/data (.zx2 and the expected .bin)
+          bash test/make_data.sh
+          # Oricutron (built in setup-sdk) with the ROMs and the config of docker-unit-test
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0 libsdl1.2debian wget
+          git clone --depth 1 https://github.com/orix-software/docker-unit-test.git ../docker-unit-test
+          (cd ../docker-unit-test && bash install.sh ${GITHUB_WORKSPACE})
+          # Runs the tests from /etc/autoboot, waits for them (120 s max), stops Oricutron
+          # and checks the files and the return codes : the step fails if a test fails
+          SDL_AUDIODRIVER=dummy xvfb-run -a bash test/run_oricutron.sh ${GITHUB_WORKSPACE}/oricutron
+
+      - name: List build directory content
+        run: ls -lR build
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.job_vars.outputs.REPO_NAME }}
+          path: |
+            build/**/*
+            !build/obj/*
+
+      - name: Post compilation
+        run: mv ../cc65 . && mv ../orix-software . && mv ../orix-sdk . && mv ../md2hlp .
+
+      - name: Upload if bpm
+        id: bpm_upload
+        env:
+          # secrets.HASH and BRANCH_NAME are only defined in the "upload" job, not here
+          hash: ${{ secrets.HASH }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -f "bpm.tml" ]; then
+            export BPM_PUBLISH_KEY=$hash
+            # cc65 was moved back into the workspace by the "Post compilation" step (for the cache)
+            export CC65_HOME=${GITHUB_WORKSPACE}/cc65
+            export PATH=$PATH:../bpm/src/:${CC65_HOME}/bin
+            cl65 -V
+            # zx02 is needed by bpm publish to build the .opk package (not available with apt)
+            git clone --depth 1 https://github.com/dmsc/zx02.git ../zx02
+            make -C ../zx02
+            export PATH=$PATH:$(realpath ../zx02/build)
+            which zx02
+            echo "Branch : $BRANCH_NAME Pushing"
+            if [ "$BRANCH_NAME" = "master" -o "$BRANCH_NAME" = "main" ]; then echo "Publishing official version (branch $BRANCH_NAME)"; bpm --force-update -V; echo "Now publish"; bpm publish --official; else echo "Publishing alpha version (branch $BRANCH_NAME)"; bpm publish --alpha; fi
+            echo "BPM_FOUND=True" >> $GITHUB_OUTPUT
+          fi
+
+  upload:
+    needs: build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      hash: ${{ secrets.HASH }}
+      version: ${{ needs.build.outputs.version }}
+      repo_name: ${{ needs.build.outputs.repo_name }}
+      BPM_FOUND: ${{ needs.build.outputs.bpm_found }}
+
+    steps:
+      - name: Get branch name
+        if: github.event_name != 'pull_request'
+        run: echo "BRANCH_NAME=${GITHUB_REF##*/}" >> $GITHUB_ENV
+       # run: echo "::set-env name=BRANCH_NAME::$(echo ${GITHUB_REF##*/})"
+
+      - name: Get branch name on pull request
+        if: github.event_name == 'pull_request'
+        run: echo "BRANCH_NAME=${GITHUB_HEAD_REF}" >> GITHUB_ENV
+       #run: echo "::set-env name=BRANCH_NAME::$(echo ${GITHUB_HEAD_REF})"
+
+      - name: Get archive name
+        run: echo "ARCHIVE_NAME=${repo_name}.tgz" >> $GITHUB_ENV
+
+      # On pourrait faire l'extraction directement à la racine si VERSION est dans l'artifact
+      - name: Download Artifact
+        id: download
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.repo_name }}
+          path: artifact
+
+      - name: Make archive
+        working-directory: ${{steps.download.outputs.download-path}}
+        run: |
+          echo "Use tar for archive"
+          tar -zcvf $GITHUB_WORKSPACE/$ARCHIVE_NAME *
+
+      - name: Upload to oric
+        run: |
+          echo BPM $BPM_FOUND
+          if [ "$BPM_FOUND" != "True" ]; then
+            if [ "$BRANCH_NAME" = "master" -o "$BRANCH_NAME" = "main" ]; then VERSION="$version"; else VERSION=alpha; fi
+            curl -X POST --data-binary "@${ARCHIVE_NAME}" "https://cdn.oric.org/publish.php?hash=$hash&path=/home/oricoujr/www/ftp/orix/dists/$VERSION/tgz/6502/${ARCHIVE_NAME}"
+          else
+            echo "Skipped, already sent with bpm"
+          fi
