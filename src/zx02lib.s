@@ -20,12 +20,16 @@
 ; outbuf is not cleared after a write : it stays the window for the
 ; back references.
 ;
-; No zero page is used : all the variables are in BSS.
+; The library can be in a ROM : nothing is written in CODE, RODATA, DATA or BSS.
+; - inbuf and outbuf are in one block of 512 bytes (XMALLOC, then XFREE).
+; - The variables are in the zero page of cc65 : sreg, regsave, ptr1-4 and tmp1-4 are
+;   modified, like in any function called from C. c_sp and regbank are kept.
 ;
 ; The kernel keeps 2 files open per process : both are used here.
 ;----------------------------------------------------------------------
 
 .include "telestrat.inc"
+.include "zeropage.inc"
 .include "fcntl.inc"
 
 .include "SDK.mac"
@@ -33,54 +37,29 @@
 ZX02LIB_INTERNAL = 1
 .include "zx02lib.inc"
 
-.import popax
-
-.export _zx02_decompress_file
 .export zx02_unpack
-.export zx02_src
-.export zx02_dst
 
 BUF_SIZE        = 256
 
 ;----------------------------------------------------------------------
-; Variables
+; Variables. zx02_src is ptr1, zx02_dst is ptr2
 ;----------------------------------------------------------------------
-.segment "DATA"
-zx02_src:       .addr   $0000       ; Ptr to the name of the compressed file
-zx02_dst:       .addr   $0000       ; Ptr to the name of the file to create
-
-.segment "BSS"
-inbuf:          .res    BUF_SIZE    ; Compressed data, read by blocks
-outbuf:         .res    BUF_SIZE    ; Decompressed data and window (circular)
-in_fd:          .res    2
-out_fd:         .res    2
-in_pos:         .res    1           ; Next byte to read in inbuf
-in_last:        .res    1           ; Index of the last valid byte in inbuf
-in_empty:       .res    1           ; $00 : inbuf has bytes, else read a block first
-out_pos:        .res    1           ; Next byte to write in outbuf
-read_pos:       .res    1           ; Back reference : next byte to copy in outbuf
-pntr:           .res    1           ; Last offset : not(offset - 1), low byte
-bitr:           .res    1           ; Bit reservoir
-saved_sp:       .res    1           ; Stack pointer at entry, to abort on error
-out_open:       .res    1           ; $00 : out_fd closed
-nbytes:         .res    2           ; Bytes to write
-save_x:         .res    1
+save_x          := ptr1             ; zx02_src is not used any more after the fopen
+nbytes          := ptr2             ; 2 bytes to write. The same for zx02_dst
+inbuf           := ptr3             ; Ptr : compressed data, read by blocks
+outbuf          := ptr4             ; Ptr : decompressed data and window (circular)
+in_fd           := tmp1             ; 1 byte : the high byte of a fd is 0
+out_fd          := tmp2             ; 0 : closed (the first fd of the kernel is 3)
+in_pos          := tmp3             ; Next byte to read in inbuf
+in_last         := tmp4             ; Index of the last valid byte in inbuf
+in_empty        := regsave          ; $00 : inbuf has bytes, else read a block first
+out_pos         := regsave+1        ; Next byte to write in outbuf
+read_pos        := regsave+2        ; Back reference : next byte to copy in outbuf
+pntr            := regsave+3        ; Last offset : not(offset - 1), low byte
+bitr            := sreg             ; Bit reservoir
+saved_sp        := sreg+1           ; Stack pointer at entry, to abort on error
 
 .segment "CODE"
-
-;----------------------------------------------------------------------
-; unsigned char __fastcall__ zx02_decompress_file(const char *src, const char *dst);
-;----------------------------------------------------------------------
-.proc _zx02_decompress_file
-    sta     zx02_dst
-    stx     zx02_dst+1
-    jsr     popax
-    sta     zx02_src
-    stx     zx02_src+1
-    jsr     zx02_unpack
-    ldx     #$00
-    rts
-.endproc
 
 ;----------------------------------------------------------------------
 ; In : zx02_src, zx02_dst
@@ -90,8 +69,20 @@ save_x:         .res    1
     tsx
     stx     saved_sp
 
+    malloc  2*BUF_SIZE
+    cpy     #$00
+    bne     @allocated
+    lda     #ZX02_ERR_MEMORY
+    rts
+@allocated:
+    sta     inbuf
+    sty     inbuf+1
+    sta     outbuf
+    iny
+    sty     outbuf+1
+
     lda     #$00
-    sta     out_open
+    sta     out_fd
     sta     out_pos
     sta     in_pos
     sta     in_last
@@ -101,41 +92,28 @@ save_x:         .res    1
     ; Open the compressed file
     fopen   (zx02_src), O_RDONLY
     sta     in_fd
-    stx     in_fd+1
-    cmp     #$FF
-    bne     @in_ok
-    cpx     #$FF
+    cpx     #$FF                    ; $FFFF : error
     bne     @in_ok
     lda     #ZX02_ERR_OPEN
-    rts
+    jmp     free
 
 @in_ok:
     ; Replace the output file if it exists
     fopen   (zx02_dst), O_RDONLY
-    cmp     #$FF
-    bne     @exists
     cpx     #$FF
     beq     @create
-@exists:
-    sta     out_fd
-    stx     out_fd+1
-    fclose  (out_fd)
+    ldy     #$00
+    .byte   $00, XCLOSE
     unlink  (zx02_dst)
 
 @create:
     fopen   (zx02_dst), O_CREAT|O_WRONLY
-    sta     out_fd
-    stx     out_fd+1
-    cmp     #$FF
-    bne     @out_ok
     cpx     #$FF
     bne     @out_ok
     lda     #ZX02_ERR_CREATE
     jmp     abort
-
 @out_ok:
-    lda     #$01
-    sta     out_open
+    sta     out_fd
 
     ; Init values
     lda     #$80
@@ -173,7 +151,7 @@ dzx0s_copy:
 cop1:
     ldy     read_pos
     inc     read_pos
-    lda     outbuf,y
+    lda     (outbuf),y
     jsr     put_byte
     dex
     bne     cop1
@@ -269,7 +247,7 @@ elias_skip1:
 
     ; Read the next block
     stx     save_x
-    fread   inbuf, BUF_SIZE, 1, in_fd
+    fread   (inbuf), BUF_SIZE, 1, in_fd
     ; A/X = bytes read (0..256)
     cpx     #$00
     bne     @full
@@ -297,7 +275,7 @@ elias_skip1:
 @not_last:
     inc     in_pos
     plp
-    lda     inbuf,y
+    lda     (inbuf),y
     rts
 .endproc
 
@@ -309,7 +287,7 @@ elias_skip1:
 ;----------------------------------------------------------------------
 .proc put_byte
     ldy     out_pos
-    sta     outbuf,y
+    sta     (outbuf),y
     inc     out_pos
     bne     @end
 
@@ -330,7 +308,7 @@ elias_skip1:
 ;----------------------------------------------------------------------
 .proc write_block
     stx     save_x
-    fwrite  outbuf, (nbytes), 1, out_fd
+    fwrite  (outbuf), (nbytes), 1, out_fd
     cmp     nbytes
     bne     @error
     cpx     nbytes+1
@@ -352,11 +330,24 @@ elias_skip1:
     ldx     saved_sp
     txs
     pha
-    lda     out_open
+    lda     out_fd
     beq     @close_in
-    fclose  (out_fd)
+    ldy     #$00
+    .byte   $00, XCLOSE
 @close_in:
-    fclose  (in_fd)
+    lda     in_fd
+    ldy     #$00
+    .byte   $00, XCLOSE
+    pla
+    ; Fall through
+.endproc
+
+; Free the buffers. A is kept, Z=1 if A = 0
+.proc free
+    pha
+    lda     inbuf
+    ldy     inbuf+1
+    .byte   $00, XFREE
     pla
     rts
 .endproc

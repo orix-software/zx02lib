@@ -38,6 +38,7 @@ Link with `zx02lib.lib` : `cl65 -ttelestrat -I zx02lib/src/include prog.c zx02li
 | `ZX02_ERR_READ`   | 3     | Compressed file truncated                         |
 | `ZX02_ERR_WRITE`  | 4     | Write error (disk full ?)                         |
 | `ZX02_ERR_OFFSET` | 5     | Offset greater than 256 : compress with `-m 256`  |
+| `ZX02_ERR_MEMORY` | 6     | Not enough memory                                 |
 
 The output file is replaced if it exists. On error, it may be incomplete.
 
@@ -65,7 +66,9 @@ The output file is replaced if it exists. On error, it may be incomplete.
 - Kernel 2024.1 : only one call per program. `XCLOSE` does not free the second file, so the next
   calls return `ZX02_ERR_CREATE`. Fixed in the kernel sources in November 2025 (after the 2025-07
   alpha) : no limit with this fix.
-- Uses 512 bytes of BSS (input buffer and output window), no zero page.
+- Since the version 2027.1, no `DATA` and no `BSS` : it can be linked in a ROM. 512 bytes (input buffer
+  and output window) are allocated with `XMALLOC` during the call, and the variables are in the zero
+  page of cc65 (`sreg`, `regsave`, `ptr1` to `ptr4`, `tmp1` to `tmp4` are modified).
 
 ## How it works
 

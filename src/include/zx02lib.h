@@ -17,6 +17,7 @@
 #define ZX02_ERR_READ    3  /* Compressed file truncated */
 #define ZX02_ERR_WRITE   4  /* Write error (disk full ?) */
 #define ZX02_ERR_OFFSET  5  /* Offset > 256 : compress with zx02 -m 256 */
+#define ZX02_ERR_MEMORY  6  /* Out of memory */
 
 /*
  * Decompress the zx02 file 'src' into the file 'dst'.
